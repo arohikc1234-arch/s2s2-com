@@ -16,6 +16,9 @@
 #include "radio_app.h"
 #include "radio_driver.h"
 #include "protocol.h"
+#if DIGI_ENABLE
+#include "satellite_digi.h"
+#endif
 #include "ax25.h"
 #include "g3ruh.h"
 
@@ -592,6 +595,9 @@ int main(void) {
     /* 1. Low-level CPU2 hardware, clock, and RF switch init */
     Satellite_Hardware_Init();
     Satellite_Init(NULL);
+#if DIGI_ENABLE
+    Sat_Digi_Init();
+#endif
     IPCC_Handshake();
 
     const SatelliteConfig_t *cfg = Satellite_GetConfig();
@@ -835,6 +841,16 @@ int main(void) {
                     Print_Hex_Bytes(s_rx_decoded, decoded_len);
                     Print_AX25_Fields("G3RUH DECODED FRAME", s_rx_decoded, decoded_len);
 
+#if DIGI_ENABLE
+                    /* -------------------------------------------------------------
+                     * DIGIPEATER: a frame with a digipeater path is somebody else's traffic, not a command
+                     * ------------------------------------------------------------- */
+                    if (Sat_Digi_Handle(s_rx_decoded, decoded_len, HAL_GetTick())) {
+                        RadioApp_StartRx();
+                        break;
+                    }
+#endif
+
                     /* -------------------------------------------------------------
                      * STEP 3: VALIDATE AX.25 FRAME (FCS, UI headers, Callsigns)
                      * ------------------------------------------------------------- */
@@ -1023,6 +1039,15 @@ int main(void) {
                 if (app_state == STATE_DOWNLINK) {
                     break;
                 }
+
+#if DIGI_ENABLE
+                {
+                    uint32_t t_now = HAL_GetTick();
+                    bool hold = s_cmd_service_active || (s_last_cmd_time_ms != 0 && (t_now - s_last_cmd_time_ms < SAT_CMD_HOLD_TIME_MS));
+                    Sat_Digi_SetSchedule(hold, false, listen_start_tick, SAT_LISTEN_DURATION_MS);
+                    Sat_Digi_Service(t_now);
+                }
+#endif
 
                 /* 5. Check 90-second listen window expiration */
                 bool hold_active = (s_cmd_service_active || (s_last_cmd_time_ms != 0 && (now - s_last_cmd_time_ms < SAT_CMD_HOLD_TIME_MS)));

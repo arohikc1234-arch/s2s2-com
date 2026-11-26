@@ -58,6 +58,7 @@
 #include "Mission/protocol.h"
 #include "protocol/ax25/ax25.h"
 #include "protocol/g3ruh/g3ruh.h"
+#include "digipeater.h"
 #include "cw_rx.h"
 
 /* ============================================================================
@@ -438,6 +439,27 @@ static void Print_Payload_ASCII(const uint8_t *buf, uint16_t start, uint16_t end
     uart2_puts(line);
 }
 
+static uint16_t GS_Ax25_PayloadOffset(const uint8_t *f, uint16_t len)
+{
+    if (len < 20) return 0;
+    if (f[0] != AX25_FLAG || f[len - 1] != AX25_FLAG) return 0;
+    for (uint8_t i = 1; i <= 13; i++)
+        if (f[i] & 0x01) return 0;
+    uint16_t pos = 14;
+    uint8_t via = 0;
+    while ((f[pos] & 0x01) == 0) {
+        if (via >= 8 || (uint16_t)(pos + 7U + 4U) >= len) return 0;
+        for (uint8_t k = 1; k <= 6; k++)
+            if (f[pos + k] & 0x01) return 0;
+        pos += 7U;
+        via++;
+    }
+    uint16_t ctrl_idx = (uint16_t)(pos + 1U);
+    if ((uint16_t)(ctrl_idx + 4U) > len) return 0;
+    if (f[ctrl_idx] != 0x03 || f[ctrl_idx + 1U] != 0xF0) return 0;
+    return (uint16_t)(ctrl_idx + 2U);
+}
+
 static void Print_AX25_Fields(const char *label, const uint8_t *buf, uint16_t len)
 {
     uart2_printf("\r\n--- %s (%u bytes) ---\r\n", label, len);
@@ -449,9 +471,17 @@ static void Print_AX25_Fields(const char *label, const uint8_t *buf, uint16_t le
     AX25_DecodeAddress(&buf[8], src_cs);
     uart2_printf("  Dest      : \"%s\" SSID %d\r\n", dest_cs, AX25_DecodeSSID(&buf[1]));
     uart2_printf("  Src       : \"%s\" SSID %d\r\n", src_cs,  AX25_DecodeSSID(&buf[8]));
-    uart2_printf("  Control   : 0x%02X\r\n", buf[15]);
-    uart2_printf("  PID       : 0x%02X\r\n", buf[16]);
-    uint16_t ps = 17, pe = (uint16_t)(len - 3);
+    uint16_t ps = GS_Ax25_PayloadOffset(buf, len);
+    if (ps == 0) ps = 17;
+    for (uint16_t v = 15; (uint16_t)(v + 7U) <= (uint16_t)(ps - 2U); v += 7U) {
+        char via_cs[7];
+        AX25_DecodeAddress(&buf[v], via_cs);
+        uart2_printf("  Via       : \"%s\"-%d%s\r\n", via_cs, AX25_DecodeSSID(&buf[v]),
+                     (buf[v + 6U] & 0x80U) ? "*" : "");
+    }
+    uart2_printf("  Control   : 0x%02X\r\n", buf[ps - 2U]);
+    uart2_printf("  PID       : 0x%02X\r\n", buf[ps - 1U]);
+    uint16_t pe = (uint16_t)(len - 3);
     if (pe > ps) {
         uart2_printf("  Payload   : %u bytes\r\n", (unsigned)(pe - ps));
         Print_Hex_Bytes(&buf[ps], (uint16_t)(pe - ps));
@@ -693,14 +723,7 @@ static void GS_Handle_Camera_Chunk(const uint8_t *pkt, uint16_t plen)
  * ========================================================================== */
 static bool GS_Validate_AX25(const uint8_t *f, uint16_t len)
 {
-    if (len < 20) return false;
-    if (f[0] != AX25_FLAG || f[len - 1] != AX25_FLAG) return false;
-    /* Address extension bit */
-    for (uint8_t i = 1; i <= 13; i++)
-        if (f[i] & 0x01) return false;
-    if ((f[14] & 0x01) == 0) return false;
-    if (f[15] != 0x03) return false;
-    if (f[16] != 0xF0) return false;
+    if (GS_Ax25_PayloadOffset(f, len) == 0) return false;
     return AX25_VerifyCRC_Method1(f, len) || AX25_VerifyCRC_Method2(f, len, NULL, NULL, NULL);
 }
 
@@ -784,7 +807,8 @@ void GS_Process_Received_Frame(void)
     uart2_printf("[GS RX] FROM: %s  TO: %s\r\n", src_cs, dest_cs);
 
     /* ---- Step 4: Payload extraction ---- */
-    const uint16_t ps   = 17;                           /* payload start */
+    uint16_t ps = GS_Ax25_PayloadOffset(s_rx_decoded, decoded_len); /* payload start */
+    if (ps == 0) ps = 17;
     const uint16_t pe   = (uint16_t)(decoded_len - 3);  /* payload end (before FCS+flag) */
     const uint16_t plen = (pe > ps) ? (uint16_t)(pe - ps) : 0;
     const uint8_t *pl   = &s_rx_decoded[ps];
@@ -1069,17 +1093,8 @@ RBI_Switch_TypeDef GS_GetRFSwitch(void) { return s_config.rfSwitchConfig; }
 /* ============================================================================
  * UPLINK SEND  — single-shot, clamps burst_count to GS_SEND_COUNT = 1
  * ========================================================================== */
-bool GS_Send_Burst_Packet(const uint8_t *payload, uint16_t len, uint8_t burst_count)
+static bool GS_Transmit_Frame(uint16_t tx_frame_len, uint8_t burst_count)
 {
-    if (!payload || len == 0) return false;
-    burst_count = (burst_count > 0) ? burst_count : GS_SEND_COUNT;
-
-    uint16_t tx_frame_len = Protocol_CreatePacket(s_tx_frame, payload, len, &s_config.radio);
-    if (tx_frame_len == 0) {
-        uart2_puts("!!! [TX ERROR] Protocol_CreatePacket failed\r\n");
-        return false;
-    }
-
     /* Show unscrambled AX.25 frame */
     uint8_t ax25_clean[AX25_MAX_FRAME_SIZE];
     uint16_t ax25_len = Protocol_GetLastTxAx25Frame(ax25_clean, sizeof(ax25_clean));
@@ -1130,6 +1145,29 @@ bool GS_Send_Burst_Packet(const uint8_t *payload, uint16_t len, uint8_t burst_co
     /* Re-arm receiver on downlink frequency immediately after TX */
     GS_StartRx();
     return true;
+}
+
+bool GS_Send_Burst_Packet(const uint8_t *payload, uint16_t len, uint8_t burst_count)
+{
+    if (!payload || len == 0) return false;
+    burst_count = (burst_count > 0) ? burst_count : GS_SEND_COUNT;
+
+    uint16_t tx_frame_len = Protocol_CreatePacket(s_tx_frame, payload, len, &s_config.radio);
+    if (tx_frame_len == 0) {
+        uart2_puts("!!! [TX ERROR] Protocol_CreatePacket failed\r\n");
+        return false;
+    }
+    return GS_Transmit_Frame(tx_frame_len, burst_count);
+}
+
+bool GS_Send_Raw_Frame(const uint8_t *body, uint16_t len)
+{
+    uint16_t tx_frame_len = Protocol_CreateRawPacket(s_tx_frame, body, len);
+    if (tx_frame_len == 0) {
+        uart2_puts("!!! [TX ERROR] frame does not fit the radio packet\r\n");
+        return false;
+    }
+    return GS_Transmit_Frame(tx_frame_len, 1);
 }
 
 bool GS_Send_Packet(const uint8_t *payload, uint16_t len)
@@ -1209,6 +1247,7 @@ void GS_Print_Help(void)
     uart2_puts("  P / PING        : Ping OBC\r\n");
     uart2_puts("  ADCS / EPDM    : Subsystem telecommands\r\n");
     uart2_puts("  BURST           : 50-packet GMSK burst test (0x01)\r\n");
+    uart2_puts("  DIGI SRC>DEST,VIA:text : send one UI frame with that path (test the satellite digipeater)\r\n");
     uart2_puts("  S               : Status\r\n");
     uart2_puts("  AUTO ON|OFF     : Periodic automatic HK1\r\n");
     uart2_puts("  HEX <bytes>     : Transmit raw hex bytes\r\n");
@@ -1365,6 +1404,17 @@ void GS_Handle_Command_Line(const char *p)
         uint8_t b = 0x01;
         uart2_puts(">>> [UPLINK] Burst request (0x01)\r\n");
         GS_Send_Burst_Packet(&b, 1, GS_SEND_COUNT);
+    }
+    /* DIGI SRC>DEST,VIA,VIA:text -- one UI frame with that path, for testing the satellite digipeater */
+    else if (strncmp(u, "DIGI ", 5) == 0) {
+        uint8_t body[DIGI_MAX_BODY];
+        uint16_t bl = Digi_FromTnc2(p + 5, body, sizeof(body));
+        if (bl == 0) {
+            uart2_puts("usage: DIGI SRC>DEST,VIA1,VIA2:text   (call signs A-Z 0-9, SSID -0..-15, '*' marks the last used via)\r\n");
+        } else {
+            uart2_printf(">>> [UPLINK] DIGI test frame (%u bytes): %s\r\n", bl, p + 5);
+            GS_Send_Raw_Frame(body, bl);
+        }
     }
     /* Listen for downlink */
     else if (strncmp(u, "LISTEN", 6) == 0) {

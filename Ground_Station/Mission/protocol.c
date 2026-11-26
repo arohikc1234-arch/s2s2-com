@@ -232,50 +232,11 @@ uint16_t Protocol_GetLastTxAx25Frame(uint8_t *outFrame, uint16_t maxLen)
     return len;
 }
 
-uint16_t Protocol_CreatePacket(
+static uint16_t Protocol_EncodeClean(
     uint8_t *output,
-    const uint8_t *payload,
-    uint16_t payloadLength,
-    const RadioConfig_t *cfg)
+    uint16_t cleanLen,
+    uint32_t leadingFlags)
 {
-    if (output == NULL ||
-        cfg == NULL)
-    {
-        return 0;
-    }
-
-    /*
-     * ========================================================
-     * STEP 1
-     *
-     * Build ordinary AX.25 frame into static buffer to prevent stack overflow.
-     * ========================================================
-     */
-
-    uint16_t cleanLen = 0;
-
-    if (AX25_BuildFrame(
-            s_clean,
-            sizeof(s_clean),
-            &cleanLen,
-            cfg->destCallsign,
-            cfg->destSSID,
-            cfg->sourceCallsign,
-            cfg->sourceSSID,
-            payload,
-            payloadLength) != AX25_OK)
-    {
-        return 0;
-    }
-
-    if (cleanLen <
-        AX25_MinFrameLength())
-    {
-        return 0;
-    }
-
-    s_cleanLen = cleanLen;
-
     /*
      * ========================================================
      * STEP 2
@@ -302,22 +263,6 @@ uint16_t Protocol_CreatePacket(
             RADIO_FIXED_PACKET_LEN * 8U,
         .count = 0
     };
-
-    /*
-     * Leading flags.
-     */
-
-    /*
-     * Leading flags.
-     * Large payloads produce ~1300 to ~1450 bits after HDLC bit stuffing and FCS.
-     * With a fixed 200-byte (1600 bits) radio buffer, using 12 leading flags (96 bits)
-     * guarantees ample headroom for bit stuffing and frame termination.
-     */
-    uint32_t leadingFlags = PROTOCOL_LEADING_FLAG_COUNT;
-    if (payloadLength > 100)
-    {
-        leadingFlags = 12;
-    }
 
     for (uint32_t f = 0;
          f < leadingFlags;
@@ -577,6 +522,87 @@ uint16_t Protocol_CreatePacket(
     }
 
     return RADIO_FIXED_PACKET_LEN;
+}
+
+uint16_t Protocol_CreatePacket(
+    uint8_t *output,
+    const uint8_t *payload,
+    uint16_t payloadLength,
+    const RadioConfig_t *cfg)
+{
+    if (output == NULL ||
+        cfg == NULL)
+    {
+        return 0;
+    }
+
+    /*
+     * ========================================================
+     * STEP 1
+     *
+     * Build ordinary AX.25 frame into static buffer to prevent stack overflow.
+     * ========================================================
+     */
+
+    uint16_t cleanLen = 0;
+
+    if (AX25_BuildFrame(
+            s_clean,
+            sizeof(s_clean),
+            &cleanLen,
+            cfg->destCallsign,
+            cfg->destSSID,
+            cfg->sourceCallsign,
+            cfg->sourceSSID,
+            payload,
+            payloadLength) != AX25_OK)
+    {
+        return 0;
+    }
+
+    if (cleanLen <
+        AX25_MinFrameLength())
+    {
+        return 0;
+    }
+
+    s_cleanLen = cleanLen;
+
+    uint32_t leadingFlags = PROTOCOL_LEADING_FLAG_COUNT;
+    if (payloadLength > 100)
+    {
+        leadingFlags = 12;
+    }
+
+    return Protocol_EncodeClean(output, cleanLen, leadingFlags);
+}
+
+uint16_t Protocol_CreateRawPacket(
+    uint8_t *output,
+    const uint8_t *body,
+    uint16_t bodyLength)
+{
+    if (output == NULL || body == NULL ||
+        bodyLength < 16U || bodyLength > (uint16_t)(sizeof(s_clean) - 4U))
+    {
+        return 0;
+    }
+
+    s_clean[0] = AX25_FLAG;
+    memcpy(&s_clean[1], body, bodyLength);
+    uint16_t crc = (uint16_t)~AX25_CalculateCRC(&s_clean[1], bodyLength);
+    s_clean[1U + bodyLength] = (uint8_t)(crc & 0xFFU);
+    s_clean[2U + bodyLength] = (uint8_t)(crc >> 8);
+    s_clean[3U + bodyLength] = AX25_FLAG;
+    s_cleanLen = (uint16_t)(bodyLength + 4U);
+
+    uint32_t leadingFlags = PROTOCOL_LEADING_FLAG_COUNT;
+    if (bodyLength > 114U)
+    {
+        leadingFlags = 12U;
+    }
+
+    return Protocol_EncodeClean(output, s_cleanLen, leadingFlags);
 }
 
 /*

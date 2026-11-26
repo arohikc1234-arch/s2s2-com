@@ -19,7 +19,8 @@
 ############################################################################
 
 MAIN_SRC = Main_code/Main_Satellite/satellite_main.c \
-           Main_code/Main_Satellite/satellite_app.c
+           Main_code/Main_Satellite/satellite_app.c \
+           Main_code/Main_Satellite/satellite_digi.c
 TARGET   = satellite
 
 
@@ -61,8 +62,10 @@ CFLAGS = $(CPU) \
          -DUSE_HAL_DRIVER \
          -DSTM32WL55xx \
          -DCORE_CM0PLUS \
+         -DDIGI_ENABLE=1 \
          -I. \
          -IMain_code/Main_Satellite \
+         -Idigipeater \
          -IInc \
          -IMission \
          -Iprotocol \
@@ -117,6 +120,9 @@ protocol/ax25/crc16.c \
 protocol/g3ruh/g3ruh.c \
 Mission/protocol.c \
 Mission/radio_app.c \
+digipeater/digipeater.c \
+digipeater/saf.c \
+digipeater/digi_driver.c \
 protocol/stm32wlxx_it.c \
 protocol/stm32_seq.c \
 protocol/stm32_lpm.c \

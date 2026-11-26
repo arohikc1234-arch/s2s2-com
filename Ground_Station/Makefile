@@ -57,6 +57,7 @@ CFLAGS = $(CPU) \
          -DCORE_CM0PLUS \
          -I. \
          -IMain_code/Main_Ground_Station \
+         -Idigipeater \
          -IInc \
          -IMission \
          -Iprotocol \
@@ -109,6 +110,7 @@ protocol/ax25/crc16.c \
 protocol/g3ruh/g3ruh.c \
 Mission/protocol.c \
 Mission/radio_app.c \
+digipeater/digipeater.c \
 protocol/stm32wlxx_it.c \
 protocol/stm32_seq.c \
 protocol/stm32_lpm.c \
@@ -288,7 +290,7 @@ size: $(TARGET).elf
 # ==========================================================================
 
 clean:
-	rm -f $(ALL_OBJS) gs_main.o ipc/*.o core/*.o core/Src/*.o radio_driver/*.o subghz/*.o hal/*.o bsp/*.o target/*.o
+	rm -f $(ALL_OBJS) gs_main.o ipc/*.o core/*.o core/Src/*.o radio_driver/*.o subghz/*.o hal/*.o bsp/*.o target/*.o digipeater/*.o
 	rm -f $(TARGET).elf $(TARGET).bin $(TARGET).map
 
 # ==========================================================================
